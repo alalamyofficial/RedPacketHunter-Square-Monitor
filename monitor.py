@@ -10,9 +10,9 @@ import requests
 from playwright.sync_api import sync_playwright
 
 SQUARE_URL = "https://www.binance.com/en/square"
-KEYWORDS = re.compile(r"red\\s*packet|红包|redpacket|claim\\s*code|packet\\s*code|voucher|giveaway", re.I)
-CODE = re.compile(r"\\b(?:claim\\s*code|red\\s*packet\\s*code|code)\\s*[:：\\-]?\\s*([A-Z0-9_-]{4,32})\\b", re.I)
-URL = re.compile(r"https?://[^\\s<>\\]]+", re.I)
+KEYWORDS = re.compile(r"red\s*packet|红包|redpacket|claim\s*code|packet\s*code|voucher|giveaway", re.I)
+CODE = re.compile(r"\b(?:claim\s*code|red\s*packet\s*code|code)\s*[:：\-]?\s*([A-Z0-9_-]{4,32})\b", re.I)
+URL = re.compile(r"https?://[^\s<>\]]+", re.I)
 
 
 def collect_posts(page):
