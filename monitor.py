@@ -1,47 +1,75 @@
 import hashlib
-import json
 import os
 import re
 import sys
-import time
-from urllib.parse import urljoin, urlparse
 
 import requests
 from playwright.sync_api import sync_playwright
 
 SQUARE_URL = "https://www.binance.com/en/square"
-KEYWORDS = re.compile(r"red\s*packet|红包|redpacket|claim\s*code|packet\s*code|voucher|giveaway", re.I)
-CODE = re.compile(r"\b(?:claim\s*code|red\s*packet\s*code|code)\s*[:：\-]?\s*([A-Z0-9_-]{4,32})\b", re.I)
-URL = re.compile(r"https?://[^\s<>\]]+", re.I)
+KEYWORDS = re.compile(
+    r"red\\s*packet|红包|redpacket|claim\\s*code|packet\\s*code|voucher|giveaway",
+    re.I,
+)
 
 
 def collect_posts(page):
-    page.goto(SQUARE_URL, wait_until="domcontentloaded", timeout=60000)
-    page.wait_for_timeout(9000)
-    for _ in range(3):
-        page.mouse.wheel(0, 1800)
-        page.wait_for_timeout(1800)
+    response = page.goto(SQUARE_URL, wait_until="domcontentloaded", timeout=60000)
+    print(f"Page URL: {page.url}")
+    print(f"HTTP status: {response.status if response else 'no response'}")
+    page.wait_for_timeout(10000)
+
+    # Scroll to trigger lazy-loaded feed content.
+    for _ in range(4):
+        page.mouse.wheel(0, 1600)
+        page.wait_for_timeout(2000)
+
+    try:
+        title = page.title()
+    except Exception:
+        title = "(unavailable)"
+    body_text = (page.locator("body").inner_text(timeout=10000) or "").strip()
+    print(f"Page title: {title}")
+    print(f"Visible body text length: {len(body_text)}")
+    print(f"Keyword present in whole page: {bool(KEYWORDS.search(body_text))}")
+    if body_text:
+        print("Page text preview (first 1200 chars):")
+        print(body_text[:1200].replace("\\n", " | "))
 
     found = {}
-    # Square's markup changes; inspect multiple likely content containers.
-    selectors = ["article", '[data-testid*="post"]', '[class*="feed"] [class*="content"]',
-                 '[class*="post"]', '[class*="article"]']
+    selectors = [
+        "article",
+        '[data-testid*="post"]',
+        '[class*="feed"] [class*="content"]',
+        '[class*="post"]',
+        '[class*="article"]',
+    ]
+
     for selector in selectors:
         try:
-            nodes = page.locator(selector).all()
-            for node in nodes[:100]:
-                text = (node.inner_text(timeout=1500) or "").strip()
-                if len(text) < 20 or not KEYWORDS.search(text):
+            locator = page.locator(selector)
+            count = locator.count()
+            print(f"Selector {selector!r}: {count} elements")
+            for index in range(min(count, 100)):
+                node = locator.nth(index)
+                try:
+                    post_text = (node.inner_text(timeout=1500) or "").strip()
+                except Exception:
                     continue
-                links = node.locator("a[href]").evaluate_all(
-                    "(els) => els.map(a => a.href).filter(Boolean)"
-                )
+                if len(post_text) < 20 or not KEYWORDS.search(post_text):
+                    continue
+                try:
+                    links = node.locator("a[href]").evaluate_all(
+                        "(els) => els.map(a => a.href).filter(Boolean)"
+                    )
+                except Exception:
+                    links = []
                 post_url = next((u for u in links if "/square/" in u), SQUARE_URL)
-                found[hashlib.sha256((text + post_url).encode()).hexdigest()] = {
-                    "text": text[:5000], "url": post_url
-                }
-        except Exception:
-            continue
+                key = hashlib.sha256((post_text + post_url).encode()).hexdigest()
+                found[key] = {"text": post_text[:5000], "url": post_url}
+        except Exception as exc:
+            print(f"Selector scan warning for {selector!r}: {exc}")
+
     return list(found.values())
 
 
@@ -66,12 +94,19 @@ def main():
         try:
             response = requests.post(
                 ingest,
-                headers={"Authorization": f"Bearer {secret}", "Content-Type": "application/json"},
-                json={"platform": "BINANCE SQUARE", "text": post["text"], "url": post["url"],
-                      "source": "square-public-page"},
+                headers={
+                    "Authorization": f"Bearer {secret}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "platform": "BINANCE SQUARE",
+                    "text": post["text"],
+                    "url": post["url"],
+                    "source": "square-public-page",
+                },
                 timeout=20,
             )
-            print(f"Ingest HTTP {response.status_code}")
+            print(f"Ingest HTTP {response.status_code}: {response.text[:500]}")
             response.raise_for_status()
             sent += 1
         except requests.RequestException as exc:
