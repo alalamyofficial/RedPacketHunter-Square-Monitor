@@ -103,7 +103,7 @@ def collect_posts(page, target_url):
     found = {}
 
     # Preserve the direct post URL even if the page renders content outside common feed selectors.
-    if "/square/post/" in target_url and len(body_text) >= 20 and not challenge:
+    if "/square/post/" in target_url and len(body_text) >= 20 and KEYWORDS.search(body_text) and not challenge:
         key = hashlib.sha256((body_text + target_url).encode("utf-8")).hexdigest()
         found[key] = {"text": body_text[:MAX_POST_CHARS], "url": target_url}
 
