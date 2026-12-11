@@ -11,7 +11,7 @@ from playwright.sync_api import sync_playwright
 
 SQUARE_URL = "https://www.binance.com/en/square"
 KEYWORDS = re.compile(
-    r"red\\s*packet|红包|redpacket|claim\\s*code|packet\\s*code|voucher|giveaway|gift\\s*code",
+    r"red\s*packet|红包|redpacket|claim\s*code|packet\s*code|voucher|giveaway|gift\s*code",
     re.I,
 )
 CHALLENGE_HINTS = re.compile(
@@ -55,7 +55,7 @@ def collect_posts(page):
 
     title = page.title()
     body_text = (page.locator("body").inner_text(timeout=10000) or "").strip()
-    challenge = bool(CHALLENGE_HINTS.search(title + "\\n" + body_text))
+    challenge = bool(CHALLENGE_HINTS.search(title + "\n" + body_text))
     save_diagnostics(page, status, body_text, challenge)
 
     print(f"Page title: {title}")
