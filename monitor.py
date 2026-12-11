@@ -100,6 +100,20 @@ def collect_posts(page, target_url):
         errors.append(f"body read: {exc}")
 
     challenge = bool(STRONG_CHALLENGE.search(title + "\n" + body_text))
+    if challenge and os.environ.get("SQUARE_MANUAL_CHALLENGE", "").strip() == "1":
+        wait_seconds = max(30, min(int(os.environ.get("SQUARE_CHALLENGE_WAIT_SECONDS", "240")), 900))
+        print(f"MANUAL_CHALLENGE: solve verification in the opened browser; waiting up to {wait_seconds}s")
+        deadline = time.monotonic() + wait_seconds
+        while challenge and time.monotonic() < deadline:
+            page.wait_for_timeout(2000)
+            try:
+                title = page.title()
+                body_text = (page.locator("body").inner_text(timeout=5000) or "").strip()
+            except Exception as exc:
+                errors.append(f"challenge recheck: {type(exc).__name__}: {exc}")
+                continue
+            challenge = bool(STRONG_CHALLENGE.search(title + "\n" + body_text))
+        print("MANUAL_CHALLENGE_CLEARED: continuing" if not challenge else "MANUAL_CHALLENGE_TIMEOUT: verification remains")
     found = {}
 
     # Preserve the direct post URL even if the page renders content outside common feed selectors.
@@ -200,14 +214,27 @@ def main():
     browser_errors = []
     all_posts = {}
     challenge_targets = []
+    manual_mode = os.environ.get("SQUARE_MANUAL_CHALLENGE", "").strip() == "1"
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        context = browser.new_context(
-            locale="en-US",
-            viewport={"width": 1440, "height": 1000},
-            service_workers="allow",
-        )
-        page = context.new_page()
+        if manual_mode:
+            profile_dir = Path(os.environ.get("SQUARE_BROWSER_PROFILE", "browser-profile"))
+            profile_dir.mkdir(parents=True, exist_ok=True)
+            context = p.chromium.launch_persistent_context(
+                user_data_dir=str(profile_dir),
+                headless=False,
+                locale="en-US",
+                viewport={"width": 1440, "height": 1000},
+                service_workers="allow",
+            )
+            print("BROWSER_MODE: visible browser with a persistent local profile")
+        else:
+            browser = p.chromium.launch(headless=True)
+            context = browser.new_context(
+                locale="en-US",
+                viewport={"width": 1440, "height": 1000},
+                service_workers="allow",
+            )
+        page = context.pages[0] if context.pages else context.new_page()
         page.on("pageerror", lambda exc: browser_errors.append(f"pageerror: {exc}"))
         page.on("console", lambda msg: browser_errors.append(f"console: {msg.text}") if msg.type == "error" else None)
         try:
@@ -219,7 +246,8 @@ def main():
                     all_posts[(post["text"], post["url"])] = post
         finally:
             context.close()
-            browser.close()
+            if not manual_mode:
+                browser.close()
 
     posts = list(all_posts.values())
     print(f"SCAN_SUMMARY targets=2 matches={len(posts)} challenged={len(challenge_targets)}")
