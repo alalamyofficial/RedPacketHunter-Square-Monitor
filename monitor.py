@@ -8,7 +8,7 @@ from playwright.sync_api import sync_playwright
 
 SQUARE_URL = "https://www.binance.com/en/square"
 KEYWORDS = re.compile(
-    r"red\\s*packet|红包|redpacket|claim\\s*code|packet\\s*code|voucher|giveaway",
+    r"red\s*packet|红包|redpacket|claim\s*code|packet\s*code|voucher|giveaway",
     re.I,
 )
 
