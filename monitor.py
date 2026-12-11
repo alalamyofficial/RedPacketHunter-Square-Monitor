@@ -10,6 +10,7 @@ import requests
 from playwright.sync_api import sync_playwright
 
 SQUARE_URL = "https://www.binance.com/en/square"
+DIRECT_POST_URL = "https://www.binance.com/en/square/post/396568573996391"
 KEYWORDS = re.compile(
     r"red\s*packet|红包|redpacket|claim\s*code|packet\s*code|voucher|giveaway|gift\s*code",
     re.I,
@@ -46,8 +47,8 @@ def save_diagnostics(page, status, body_text, challenge):
     )
 
 
-def collect_posts(page):
-    response = page.goto(SQUARE_URL, wait_until="domcontentloaded", timeout=60000)
+def collect_posts(page, target_url):
+    response = page.goto(target_url, wait_until="domcontentloaded", timeout=60000)
     status = response.status if response else None
     print(f"Page URL: {page.url}")
     print(f"HTTP status: {status if status is not None else 'no response'}")
@@ -80,8 +81,9 @@ def collect_posts(page):
         'a[href*="/square/post/"]',
     ]
 
-    # Scroll normally to load additional feed items when the page is accessible.
-    for step in range(12):
+    # A direct post page is inspected once; the homepage is scanned with normal scrolling.
+    scroll_steps = 12 if target_url == SQUARE_URL else 1
+    for step in range(scroll_steps):
         for selector in selectors:
             try:
                 locator = page.locator(selector)
@@ -135,7 +137,12 @@ def main():
         browser = p.chromium.launch(headless=True)
         page = browser.new_page(locale="en-US")
         try:
-            posts = collect_posts(page)
+            direct_posts = collect_posts(page, DIRECT_POST_URL)
+            print(f"Direct-post page matches: {len(direct_posts)}")
+            home_posts = collect_posts(page, SQUARE_URL)
+            print(f"Homepage matches: {len(home_posts)}")
+            combined = { (p["text"], p["url"]): p for p in direct_posts + home_posts }
+            posts = list(combined.values())
         finally:
             browser.close()
 
