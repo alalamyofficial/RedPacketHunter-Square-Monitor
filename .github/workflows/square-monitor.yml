@@ -34,3 +34,11 @@ jobs:
           WORKER_INGEST_URL: ${{ secrets.WORKER_INGEST_URL }}
           WORKER_INGEST_SECRET: ${{ secrets.WORKER_INGEST_SECRET }}
         run: python monitor.py
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: square-monitor-diagnostics-${{ github.run_id }}
+          path: diagnostics/
+          if-no-files-found: warn
+          retention-days: 7
