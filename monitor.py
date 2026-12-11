@@ -25,6 +25,7 @@ STRONG_CHALLENGE = re.compile(
 )
 POST_URL = re.compile(r"https?://www\.binance\.com/(?:en|ar|zh-CN)?/?square/post/\d+", re.I)
 DIAG = Path("diagnostics")
+SEEN_FILE = Path("seen_posts.json")
 MAX_POST_CHARS = 5000
 
 
@@ -159,7 +160,14 @@ def collect_posts(page, target_url):
                 except Exception as exc:
                     errors.append(f"scroll: {exc}")
 
-    posts = list(found.values())
+    by_url = {}
+    for item in found.values():
+        url = item["url"].split("?")[0]
+        if not POST_URL.fullmatch(url):
+            continue
+        if url not in by_url or len(item["text"]) > len(by_url[url]["text"]):
+            by_url[url] = {"text": item["text"], "url": url}
+    posts = list(by_url.values())
     save_diagnostics(page, target_url, status, body_text, challenge, posts, errors)
     print(json.dumps({
         "target": target_url,
@@ -200,6 +208,18 @@ def send_to_worker(session, ingest, secret, post):
     return False, last_error
 
 
+def load_seen():
+    try:
+        data = json.loads(SEEN_FILE.read_text(encoding="utf-8"))
+        return set(data if isinstance(data, list) else [])
+    except (OSError, json.JSONDecodeError):
+        return set()
+
+
+def save_seen(seen):
+    SEEN_FILE.write_text(json.dumps(sorted(seen), ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def main():
     ingest = os.environ.get("WORKER_INGEST_URL", "").strip()
     secret = os.environ.get("WORKER_INGEST_SECRET", "").strip()
@@ -211,78 +231,72 @@ def main():
         print("CONFIG_ERROR: WORKER_INGEST_URL must be a valid HTTPS URL", file=sys.stderr)
         return 2
 
-    browser_errors = []
-    all_posts = {}
-    challenge_targets = []
     manual_mode = os.environ.get("SQUARE_MANUAL_CHALLENGE", "").strip() == "1"
+    interval = max(30, min(int(os.environ.get("SQUARE_SCAN_INTERVAL_SECONDS", "90")), 3600))
+    seen = load_seen()
+    browser_errors = []
     with sync_playwright() as p:
         if manual_mode:
             profile_dir = Path(os.environ.get("SQUARE_BROWSER_PROFILE", "browser-profile"))
             profile_dir.mkdir(parents=True, exist_ok=True)
             context = p.chromium.launch_persistent_context(
-                user_data_dir=str(profile_dir),
-                headless=False,
-                locale="en-US",
-                viewport={"width": 1440, "height": 1000},
+                user_data_dir=str(profile_dir), channel="chrome", headless=False,
+                locale="en-US", viewport={"width": 1365, "height": 900},
                 service_workers="allow",
             )
-            print("BROWSER_MODE: visible browser with a persistent local profile")
+            print("BROWSER_MODE: installed Google Chrome; persistent profile")
         else:
             browser = p.chromium.launch(headless=True)
-            context = browser.new_context(
-                locale="en-US",
-                viewport={"width": 1440, "height": 1000},
-                service_workers="allow",
-            )
+            context = browser.new_context(locale="en-US", viewport={"width": 1365, "height": 900})
         page = context.pages[0] if context.pages else context.new_page()
         page.on("pageerror", lambda exc: browser_errors.append(f"pageerror: {exc}"))
         page.on("console", lambda msg: browser_errors.append(f"console: {msg.text}") if msg.type == "error" else None)
+        cycle = 0
         try:
-            for target in (DIRECT_POST_URL, SQUARE_URL):
-                posts, challenge = collect_posts(page, target)
-                if challenge:
-                    challenge_targets.append(target)
-                for post in posts:
-                    all_posts[(post["text"], post["url"])] = post
+            print(f"CONTINUOUS_SCAN: every {interval}s")
+            while True:
+                cycle += 1
+                cycle_posts = {}
+                challenge_targets = []
+                for target in (SQUARE_URL, DIRECT_POST_URL):
+                    posts, challenge = collect_posts(page, target)
+                    if challenge:
+                        challenge_targets.append(target)
+                    for post in posts:
+                        cycle_posts[post["url"]] = post
+
+                fresh = [post for url, post in cycle_posts.items() if url not in seen]
+                sent = failed = 0
+                with requests.Session() as session:
+                    for post in fresh:
+                        ok, result = send_to_worker(session, ingest, secret, post)
+                        if ok:
+                            sent += 1
+                            seen.add(post["url"])
+                            print(f"INGEST_OK status={result} url={post['url']}")
+                        else:
+                            failed += 1
+                            print(f"INGEST_FAILED error={result} url={post['url']}")
+                save_seen(seen)
+                print(json.dumps({
+                    "cycle": cycle, "found": len(cycle_posts), "new": len(fresh),
+                    "sent": sent, "failed": failed, "challenge_targets": challenge_targets,
+                    "next_scan_seconds": interval,
+                    "finished_at_utc": datetime.now(timezone.utc).isoformat(),
+                }, ensure_ascii=False))
+                if browser_errors:
+                    DIAG.mkdir(exist_ok=True)
+                    (DIAG / "browser-errors.json").write_text(
+                        json.dumps(browser_errors[-100:], ensure_ascii=False, indent=2), encoding="utf-8"
+                    )
+                page.wait_for_timeout(interval * 1000)
+        except KeyboardInterrupt:
+            print("STOPPED: user requested shutdown")
         finally:
             context.close()
             if not manual_mode:
                 browser.close()
-
-    posts = list(all_posts.values())
-    print(f"SCAN_SUMMARY targets=2 matches={len(posts)} challenged={len(challenge_targets)}")
-    if browser_errors:
-        (DIAG / "browser-errors.json").write_text(
-            json.dumps(browser_errors[:100], ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-
-    sent = 0
-    failed = 0
-    with requests.Session() as session:
-        for post in posts:
-            ok, result = send_to_worker(session, ingest, secret, post)
-            if ok:
-                sent += 1
-                print(f"INGEST_OK status={result} url={post['url']}")
-            else:
-                failed += 1
-                print(f"INGEST_FAILED error={result} url={post['url']}")
-
-    summary = {
-        "targets": 2,
-        "matches": len(posts),
-        "sent": sent,
-        "failed": failed,
-        "challenge_targets": challenge_targets,
-        "finished_at_utc": datetime.now(timezone.utc).isoformat(),
-    }
-    DIAG.mkdir(exist_ok=True)
-    (DIAG / "run-summary.json").write_text(
-        json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    print(json.dumps(summary, ensure_ascii=False))
-    # A challenge is a monitored access state, not a code crash. Fail only on ingest failures.
-    return 1 if failed else 0
+    return 0
 
 
 if __name__ == "__main__":
